@@ -4,7 +4,8 @@ A Claude Code plugin marketplace with two plugins, both written in Kotlin:
 
 - **telegram**: a Telegram bot channel for Claude Code
 - **sessions** (optional, needs telegram): side sessions, each in its own tmux
-  session and Telegram forum topic, that can split work and message each other
+  session and Telegram forum topic, that can split work and message each other,
+  or be pinned to a topic for good
 
 With **telegram** you can message a Claude Code session from Telegram. It provides:
 

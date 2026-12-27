@@ -29,6 +29,8 @@ data class NamedSession(
     val effort: String? = null,
     /** Claude Code session ids, one per launch: their transcripts say what the session really ran on. */
     val sessionIds: List<String> = emptyList(),
+    /** Kept running by [Pins] in a topic from telegram-topics.json, and never closed. */
+    val pinned: Boolean = false,
 )
 
 object Sessions {
@@ -46,6 +48,7 @@ object Sessions {
     /** Set in a side session's server: the name it serves. */
     val selfName: String? = System.getenv("TELEGRAM_SESSION_NAME")?.trim()?.ifBlank { null }
     val isChild get() = selfName != null
+    val selfPinned: Boolean get() = isChild && (System.getenv("TELEGRAM_SESSION_PINNED") == "1" || self()?.pinned == true)
 
     /** The tmux session Main runs in: Main has no fixed name, so that is how to find it in ListAgents. */
     val mainTmux: String get() = System.getenv("TELEGRAM_MAIN_TMUX")?.ifBlank { null } ?: Config.tmuxSession
@@ -165,6 +168,8 @@ object Sessions {
         require(model == null || MODEL_RE.matches(model)) { "Bad model \"$model\": use an alias (opus, sonnet, haiku, fable) or a full model id." }
         require(effort == null || effort in EFFORTS) { "Bad effort \"$effort\": one of ${EFFORTS.joinToString()}." }
         require(name != MAIN) { "\"$MAIN\" is reserved." }
+        // Also while the pin is down or not launched yet: its name is taken.
+        require(byName(name)?.pinned != true && Pins.byName(name) == null) { "\"$name\" is a pinned session's name." }
         byName(name)?.let { if (alive(it)) error("Session \"$name\" already exists.") else remove(name) }
         val title = if (parent != null) "🕸 $name ← $parent" else "🤖 $name"
         val (chat, thread) = Telegram.createTopic(chatId, title)
@@ -178,13 +183,24 @@ object Sessions {
      */
     fun restart(scope: CoroutineScope, s: NamedSession): Result<NamedSession> = runCatching {
         tmux("kill-session", "-t", "=${s.tmux}")
-        launch(scope, s.copy(createdAt = System.currentTimeMillis()), clearSpool = false)
+        val pin = if (s.pinned) Pins.byName(s.name) else null
+        val current = if (pin == null) s else s.copy(model = pin.model, effort = pin.effort)
+        launch(scope, current.copy(createdAt = System.currentTimeMillis()), clearSpool = false)
+    }
+
+    /** (Re)launches a pinned session in its topic. The spool is kept: what was sent while it was down gets delivered. */
+    internal fun startPin(scope: CoroutineScope, pin: Pin): NamedSession {
+        val s = NamedSession(pin.name, pin.chatId, pin.threadId, "tg-${pin.name}", System.currentTimeMillis(),
+            model = pin.model, effort = pin.effort, pinned = true)
+        if (alive(s)) tmux("kill-session", "-t", "=${s.tmux}")
+        return launch(scope, s, clearSpool = false)
     }
 
     /** Registers [session] under a new Claude Code session id and starts it. */
     private fun launch(scope: CoroutineScope, session: NamedSession, clearSpool: Boolean = true): NamedSession {
         val sessionId = UUID.randomUUID().toString()
-        val s = session.copy(sessionIds = session.sessionIds + sessionId)
+        // Pins relaunch daily: only the current id is kept for them.
+        val s = session.copy(sessionIds = if (session.pinned) listOf(sessionId) else session.sessionIds + sessionId)
         val name = s.name
         update { all -> all.filter { it.name != name } + s }
         if (clearSpool) File(spoolRoot, name).deleteRecursively()
@@ -194,6 +210,7 @@ object Sessions {
             add("TELEGRAM_SESSION_NAME=$name")
             add("CLAUDE_TMUX_SESSION=${s.tmux}")
             add("TELEGRAM_MAIN_TMUX=${Config.tmuxSession}")
+            if (s.pinned) add("TELEGRAM_SESSION_PINNED=1")
             Config.token?.let { add("TELEGRAM_BOT_TOKEN=$it") } // for the telegram server in the new session
             for (key in listOf("CLAUDE_CONFIG_DIR", "TELEGRAM_STATE_DIR", "TELEGRAM_API_URL", "PATH"))
                 System.getenv(key)?.let { add("$key=$it") }
@@ -228,7 +245,7 @@ object Sessions {
             val deadline = System.currentTimeMillis() + timeoutMs
             while (System.currentTimeMillis() < deadline) {
                 val cur = byName(s.name) ?: return@launch
-                if (cur.createdAt != s.createdAt) return@launch  // restarted meanwhile: that launch has its own watcher
+                if (cur.createdAt != s.createdAt || cur.pinned) return@launch  // restarted meanwhile, or Pins watches it
                 if (checkedIn(cur)) { log("side session \"${s.name}\" checked in"); return@launch }
                 delay(1000)
             }
@@ -325,8 +342,11 @@ object Sessions {
         summaryFile(name).delete()
     }
 
+    /** Messages queued for [name] that its server hasn't taken yet. */
+    fun spooled(name: String): Int = File(spoolRoot, name).listFiles().orEmpty().size
+
     /** Forgets the binding, then kills the tmux session: this server may be running inside it. */
-    private fun end(s: NamedSession) {
+    internal fun end(s: NamedSession) {
         remove(s.name)
         tmux("kill-session", "-t", "=${s.tmux}")
     }
@@ -346,10 +366,14 @@ object Sessions {
         model + (o.str("effort")?.let { " · $it effort" } ?: "")
     }.distinct().toList()
 
-    private fun ranOn(s: NamedSession): String? = try {
+    /** The transcript of a Claude Code session, null before its first turn. */
+    fun transcript(sessionId: String): File? {
         val config = System.getenv("CLAUDE_CONFIG_DIR") ?: "${System.getProperty("user.home")}/.claude"
-        val projects = File(config, "projects").listFiles().orEmpty()
-        val transcripts = s.sessionIds.mapNotNull { id -> projects.map { File(it, "$id.jsonl") }.firstOrNull { it.isFile } }
+        return File(config, "projects").listFiles().orEmpty().map { File(it, "$sessionId.jsonl") }.firstOrNull { it.isFile }
+    }
+
+    private fun ranOn(s: NamedSession): String? = try {
+        val transcripts = s.sessionIds.mapNotNull { transcript(it) }
         transcripts.flatMap { f -> f.useLines { modelsUsed(it) } }.distinct().joinToString(" → ").ifEmpty { null }
     } catch (e: Exception) {
         log("transcript of \"${s.name}\" unreadable: ${e.describe()}"); null
@@ -372,8 +396,12 @@ object Sessions {
      * Stops [s], posts the summary it wrote itself in Main and deletes its topic.
      * No transcript re-read or headless run: the session is the only context that spends tokens on it.
      * True if the topic was deleted, false if it wasn't or another close of [s] is already under way here.
+     * A pinned session is left alone, whoever asks.
      */
     suspend fun drop(s: NamedSession): Boolean {
+        if (s.pinned || byName(s.name)?.pinned == true) {
+            log("not closing \"${s.name}\": it is pinned"); return false
+        }
         if (!closing.add(s.name)) return false
         try { return dropNow(s) } finally { closing.remove(s.name) }
     }

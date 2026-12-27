@@ -30,7 +30,10 @@ fun main() {
         }
     }
 
-    if (!Sessions.isChild && !Config.token.isNullOrBlank()) scope.launch { Control.serve(scope) }
+    if (!Sessions.isChild && !Config.token.isNullOrBlank()) {
+        scope.launch { Control.serve(scope) }
+        scope.launch { Pins.supervise(scope) }
+    }
 
     runBlocking { mcp.run(scope) }
     exitProcess(0)
