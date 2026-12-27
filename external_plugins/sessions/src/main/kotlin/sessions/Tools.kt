@@ -14,7 +14,7 @@ class Tools(private val scope: CoroutineScope) {
         // fail, since Claude Code caches an MCP failure for every session.
         if (Config.token.isNullOrBlank()) return@buildJsonArray
         // The side session's own exit: it proposes and the user confirms with a button, unless the user already asked to close.
-        if (Sessions.isChild) add(json(
+        if (Sessions.isChild && !Sessions.selfPinned) add(json(
             "name" to "request_close",
             "description" to "Close this side session once its subject is resolved or completed, or when an event=\"close_requested\" message asks you to. " +
                 "You write the session summary yourself; it is posted in Main when the session closes. Normally posts a short line in this topic with two buttons: " +
@@ -126,7 +126,7 @@ class Tools(private val scope: CoroutineScope) {
     private fun listSessions(): JsonObject {
         val all = if (Sessions.isChild) Sessions.peersOf(Sessions.selfId).mapNotNull { Sessions.byName(it) } else Sessions.load()
         val rows = all.joinToString("\n") {
-            "${it.name} thread=${it.threadId} ${if (Sessions.alive(it)) "alive" else "dead"}${it.parent?.let { p -> " worker-of=$p" } ?: ""}"
+            "${it.name} thread=${it.threadId} ${if (Sessions.alive(it)) "alive" else "dead"}${if (it.pinned) " pinned" else ""}${it.parent?.let { p -> " worker-of=$p" } ?: ""}"
         }
         val mainRow = if (Sessions.isChild) "${Sessions.MAIN} (main session)\n" else ""
         return text((mainRow + rows).ifBlank { "no side sessions" })
@@ -173,7 +173,8 @@ class Tools(private val scope: CoroutineScope) {
         val chatId = args.anyStr("chat_id") ?: throw IllegalArgumentException("chat_id required")
         val name = (args.anyStr("name") ?: throw IllegalArgumentException("name required")).lowercase()
         val message = args.anyStr("message") ?: throw IllegalArgumentException("message required")
-        val s = Sessions.byName(name)?.takeIf { Sessions.alive(it) }
+        // A pin that is down right now still gets it: the spool keeps it until the relaunch.
+        val s = Sessions.byName(name)?.takeIf { it.pinned || Sessions.alive(it) }
             ?: return text("no live side session \"$name\"; running: ${Sessions.load().filter { Sessions.alive(it) }.joinToString { it.name }.ifEmpty { "none" }}", error = true)
         if (!forwardOriginal(chatId, s, args))
             Telegram.send(chatId, "↪️ Moved from Main:\n$message", s.threadId)
@@ -184,6 +185,8 @@ class Tools(private val scope: CoroutineScope) {
     private suspend fun endSession(args: JsonObject): JsonObject {
         val name = args.anyStr("name")?.lowercase() ?: throw IllegalArgumentException("name required")
         val s = Sessions.byName(name) ?: return text("no side session \"$name\"", error = true)
+        if (s.pinned) return text("\"$name\" is pinned and can't be closed. To unpin it, remove \"session\" from its topic in ${Config.topicsFile}; " +
+            "it is then stopped within a minute and the topic stays.", error = true)
         if (!Sessions.alive(s)) {
             val deleted = Sessions.drop(s)
             return text(if (deleted) "${s.name} wasn't running; closed without a summary" else "${s.name} wasn't running; its topic couldn't be deleted")
@@ -209,12 +212,14 @@ class Tools(private val scope: CoroutineScope) {
         val s = Sessions.byName(name) ?: return text("no side session \"$name\"", error = true)
         val fresh = Sessions.restart(scope, s).getOrElse { return text("restart_session failed: ${it.message}", error = true) }
         try { Telegram.send(s.chatId, "🔄 Session \"${s.name}\" restarted.", s.threadId) } catch (_: Exception) {}
+        if (fresh.pinned) return text("restarted ${fresh.name}")
         Sessions.watchCheckIn(scope, fresh, retry = false)
         return text("restarted ${fresh.name}; the server watches its check-in and reports in Main only if it fails.")
     }
 
     private suspend fun requestClose(args: JsonObject): JsonObject {
         val s = Sessions.self() ?: return text("request_close works only in a side session", error = true)
+        if (Sessions.selfPinned) return text("this session is pinned: it stays open for good", error = true)
         val summary = args.anyStr("summary")?.trim()?.ifEmpty { null } ?: throw IllegalArgumentException("summary required")
         Sessions.saveSummary(s.name, summary)
         // Explicit close: no buttons. Main's server does it, after a beat so this result reaches the model first.
