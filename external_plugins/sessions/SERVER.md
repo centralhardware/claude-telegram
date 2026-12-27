@@ -64,7 +64,8 @@ side session, instead of Main answering there:
 apply at every launch. A broken entry is logged and skipped. A name or topic already
 taken by an ordinary session is skipped too.
 
-Main's server checks the pins every 60 s and re-reads the config each time:
+Main's server checks the pins every 60 s, re-reads the config each time and launches
+at most one session per check:
 
 - not registered or its tmux gone: launched in that topic (never a new topic, the
   spool is kept);

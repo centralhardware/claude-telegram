@@ -201,15 +201,17 @@ object Pins {
             states.remove(s.name)
         }
         for (pin in plan.manage) {
-            try { check(scope, pin) }
+            // One launch per tick: several at once (04:00, a reboot) can be too slow for the startup dialogs' time limit.
+            try { if (check(scope, pin)) break }
             catch (e: CancellationException) { throw e } catch (e: Exception) { log("pin \"${pin.name}\": ${e.describe()}") }
         }
     }
 
-    private suspend fun check(scope: CoroutineScope, pin: Pin) {
+    /** True if it launched the session. */
+    private suspend fun check(scope: CoroutineScope, pin: Pin): Boolean {
         var s = Sessions.byName(pin.name)
         if (s != null && !s.pinned) {
-            if (!isSameBinding(s, pin)) return
+            if (!isSameBinding(s, pin)) return false
             Sessions.update { all -> all.map { if (it.name == pin.name) it.copy(pinned = true) else it } }
             s = s.copy(pinned = true)
         }
@@ -223,9 +225,11 @@ object Pins {
             PinAction.LAUNCH, PinAction.RESTART, PinAction.NIGHTLY -> {
                 log("pin \"${pin.name}\": ${action.name.lowercase()}")
                 Sessions.startPin(scope, pin)
+                return true
             }
             PinAction.ALERT -> alert(pin, s)
         }
+        return false
     }
 
     private fun idle(s: NamedSession, now: Long) = isIdle(
