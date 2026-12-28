@@ -56,6 +56,9 @@ object Sessions {
     /** How to address [id] with SendMessage. */
     fun addressOf(id: String) = if (id == MAIN) "the main session (the ListAgents row with tmux \"$mainTmux\")" else "\"$id\""
 
+    /** What a session was launched with, for its topic's opening message. */
+    fun launchLabel(s: NamedSession) = "${s.model ?: "default model"} · ${s.effort?.let { "$it effort" } ?: "default effort"}"
+
     fun load(): List<NamedSession> = synchronized(lock) {
         try { json.decodeFromString(ListSerializer(NamedSession.serializer()), file.readText()) } catch (_: Exception) { emptyList() }
     }
