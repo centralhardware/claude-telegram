@@ -142,7 +142,7 @@ class Tools(private val scope: CoroutineScope) {
         val s = Sessions.spawn(scope, name, self?.chatId, parent = me, model = args.anyStr("model")?.ifBlank { null }, effort = args.anyStr("effort")?.ifBlank { null }?.lowercase()).getOrElse { return text("spawn_worker failed: ${it.message}", error = true) }
         val peers = Sessions.peersOf(name).joinToString { Sessions.addressOf(it) }
         try {
-            Telegram.send(s.chatId, "🕸 Worker \"${s.name}\" of \"$me\". Brief:\n\n$task", s.threadId)
+            Telegram.send(s.chatId, "🕸 Worker \"${s.name}\" of \"$me\" (${Sessions.launchLabel(s)}). Brief:\n\n$task", s.threadId)
         } catch (e: Exception) { log("worker brief post failed: ${e.describe()}") }
         Sessions.deliverPeer(s.name, me, "You are worker \"${s.name}\" in a session network coordinated by \"$me\". Peers you can message with " +
             "SendMessage (ToolSearch \"select:SendMessage\" loads it): $peers. Work on the brief below; ask the coordinator or peers when blocked. When your part is done, call request_close " +
@@ -238,7 +238,7 @@ class Tools(private val scope: CoroutineScope) {
         val name = (args.anyStr("name") ?: throw IllegalArgumentException("name required")).lowercase()
         val message = args.anyStr("message") ?: throw IllegalArgumentException("message required")
         val s = Sessions.spawn(scope, name, chatId, model = args.anyStr("model")?.ifBlank { null }, effort = args.anyStr("effort")?.ifBlank { null }?.lowercase()).getOrElse { return text("spawn_session failed: ${it.message}", error = true) }
-        Telegram.send(chatId, "🤖 Session \"${s.name}\" started for this subject. Messages in this topic go to it.", s.threadId)
+        Telegram.send(chatId, "🤖 Session \"${s.name}\" started for this subject (${Sessions.launchLabel(s)}). Messages in this topic go to it.", s.threadId)
         forwardOriginal(chatId, s, args)
         // Spooled now; the child drains it once its own server is up (startup grace covers the prompts).
         handOff(s, chatId, message, args)
